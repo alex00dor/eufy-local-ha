@@ -5,7 +5,7 @@ import contextlib
 import logging
 import struct
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from typing import Any
 
@@ -16,6 +16,10 @@ from homeassistant.components import bluetooth
 from homeassistant.core import CALLBACK_TYPE, HomeAssistant, callback
 
 from .const import (
+    BLOCKOUT_MODE_DISABLE,
+    BLOCKOUT_MODE_ENABLE,
+    BLOCKOUT_MODE_REPLACE,
+    BLOCKOUT_MODES,
     CHAR_NOTIFY,
     CHAR_WRITE,
     DEFAULT_ACHROMATIC_RATIO,
@@ -25,6 +29,13 @@ from .const import (
     DEFAULT_WHITE_BALANCE_G,
     DEFAULT_WHITE_BALANCE_R,
     SERIAL_REGEX,
+)
+from .segments import (
+    MAX_BLOCKOUT_BYTES,
+    MAX_SEGMENTS,
+    encode_blockout_tlv,
+    mask_from_disabled_segments,
+    set_segment_disabled,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -66,6 +77,9 @@ class EufyState:
     # Whether the controller plays its rainbow sweep when the lights are
     # switched on and off. Only the 0x0A00 status reply carries it.
     power_effect: bool | None = None
+    # Bitmask of segments held permanently off (bit n holds light n+1 off).
+    # Reported only as a 16-byte a7 field in the 0x0A00 status reply.
+    blockout_mask: int | None = None
 
 
 def _tlvs(body: bytes) -> dict[int, bytes]:
@@ -136,6 +150,14 @@ def _parse_state(body: bytes, previous: EufyState) -> EufyState:
     # off); a pushed 0x0204 report can carry an unrelated 12-byte a9.
     if len(tlvs.get(0xA9, b"")) == 1:
         state = replace(state, power_effect=tlvs[0xA9] == b"\x00")
+    # In the 0x0A00 status reply a7 is the 16-byte little-endian blockout mask
+    # (bit n holds light n+1 permanently off). The pushed 0x0204 report carries
+    # an unrelated 1-byte a7, so ignore length 1.
+    raw_blockout = tlvs.get(0xA7, b"")
+    if 2 <= len(raw_blockout) <= MAX_BLOCKOUT_BYTES:
+        state = replace(
+            state, blockout_mask=int.from_bytes(raw_blockout, "little")
+        )
     return state
 
 
@@ -483,30 +505,34 @@ class EufyBLEController:
                 await self._disconnect_unlocked()
                 raise EufyBLEError(f"Unable to establish session: {exc}") from exc
 
+    async def _request_status_unlocked(self) -> EufyState:
+        """Ask the light for its full state while command_lock is already held."""
+        try:
+            await self.async_ensure_connected()
+            self._status_reply = asyncio.get_running_loop().create_future()
+            await self._write(
+                self._packet(
+                    0x0200,
+                    self._base_payload() + STATUS_QUERY,
+                    encrypted=True,
+                    type_value=2,
+                )
+            )
+            await asyncio.wait_for(self._status_reply, timeout=STATUS_TIMEOUT)
+        except EufyBLEError:
+            await self.async_disconnect()
+            raise
+        except Exception as exc:
+            await self.async_disconnect()
+            raise EufyBLEError(f"No status reply: {exc}") from exc
+        finally:
+            self._status_reply = None
+        return self.state
+
     async def async_request_status(self) -> EufyState:
         """Ask the light for its full state, connecting first if necessary."""
         async with self.command_lock:
-            try:
-                await self.async_ensure_connected()
-                self._status_reply = asyncio.get_running_loop().create_future()
-                await self._write(
-                    self._packet(
-                        0x0200,
-                        self._base_payload() + STATUS_QUERY,
-                        encrypted=True,
-                        type_value=2,
-                    )
-                )
-                await asyncio.wait_for(self._status_reply, timeout=STATUS_TIMEOUT)
-            except EufyBLEError:
-                await self.async_disconnect()
-                raise
-            except Exception as exc:
-                await self.async_disconnect()
-                raise EufyBLEError(f"No status reply: {exc}") from exc
-            finally:
-                self._status_reply = None
-        return self.state
+            return await self._request_status_unlocked()
 
     def _max_write_len(self) -> int:
         # Links negotiate very different MTUs (185 on macOS, 500 through an
@@ -543,6 +569,104 @@ class EufyBLEController:
                     if attempt == 1:
                         raise EufyBLEError(str(exc)) from exc
         return await self.async_request_status()
+
+    async def _write_blockout_unlocked(self, mask: int) -> EufyState:
+        """Write a 0x0201 blockout mask (a6) while command_lock is held and read it back."""
+        tlv = encode_blockout_tlv(
+            mask,
+            self.state.segments,
+            previous_mask=self.state.blockout_mask,
+        )
+        for attempt in range(2):
+            try:
+                await self.async_ensure_connected()
+                payload = self._base_payload() + tlv
+                await self._write(
+                    self._packet(0x0201, payload, encrypted=True, type_value=2)
+                )
+                break
+            except EufyBLEError:
+                await self.async_disconnect()
+                if attempt == 1:
+                    raise
+            except Exception as exc:
+                await self.async_disconnect()
+                if attempt == 1:
+                    raise EufyBLEError(str(exc)) from exc
+        await asyncio.sleep(HANDSHAKE_STEP_DELAY)
+        return await self._request_status_unlocked()
+
+    async def async_set_blockout_mask(self, mask: int) -> EufyState:
+        """Write the full hardware segment blockout bitmask (0x0201 tag a6)."""
+        if (
+            not isinstance(mask, int)
+            or isinstance(mask, bool)
+            or not 0 <= mask < (1 << MAX_SEGMENTS)
+        ):
+            raise EufyBLEError(f"Invalid blockout mask: {mask!r}")
+        async with self.command_lock:
+            if self.state.segments is None:
+                await self._request_status_unlocked()
+            return await self._write_blockout_unlocked(mask)
+
+    async def async_set_segment_disabled(
+        self, segment: int, disabled: bool
+    ) -> EufyState:
+        """Enable or disable a single 1-based segment in the controller's blockout mask."""
+        if (
+            not isinstance(segment, int)
+            or isinstance(segment, bool)
+            or not 1 <= segment <= MAX_SEGMENTS
+        ):
+            raise EufyBLEError(
+                f"Segment {segment!r} out of range (1..{MAX_SEGMENTS})"
+            )
+        async with self.command_lock:
+            if self.state.blockout_mask is None or self.state.segments is None:
+                await self._request_status_unlocked()
+            if (
+                self.state.segments is not None
+                and self.state.segments > 0
+                and segment > self.state.segments
+            ):
+                raise EufyBLEError(
+                    f"Segment {segment} out of range (1..{self.state.segments})"
+                )
+            new_mask = set_segment_disabled(
+                self.state.blockout_mask or 0, segment, disabled
+            )
+            return await self._write_blockout_unlocked(new_mask)
+
+    async def async_update_disabled_segments(
+        self,
+        segments: Iterable[int],
+        *,
+        mode: str = BLOCKOUT_MODE_REPLACE,
+    ) -> EufyState:
+        """Replace, disable, or enable a set of 1-based segments in the blockout mask."""
+        if mode not in BLOCKOUT_MODES:
+            raise ValueError(f"Invalid mode: {mode}")
+        segment_list = list(segments)
+        mask_from_disabled_segments(
+            segment_list, max_segments=self.state.segments
+        )
+        if mode != BLOCKOUT_MODE_REPLACE and not segment_list:
+            return self.state
+        async with self.command_lock:
+            if self.state.segments is None or (
+                mode != BLOCKOUT_MODE_REPLACE and self.state.blockout_mask is None
+            ):
+                await self._request_status_unlocked()
+            target_mask = mask_from_disabled_segments(
+                segment_list, max_segments=self.state.segments
+            )
+            if mode == BLOCKOUT_MODE_REPLACE:
+                new_mask = target_mask
+            elif mode == BLOCKOUT_MODE_DISABLE:
+                new_mask = (self.state.blockout_mask or 0) | target_mask
+            else:
+                new_mask = (self.state.blockout_mask or 0) & ~target_mask
+            return await self._write_blockout_unlocked(new_mask)
 
     async def _send_power(self, is_on: bool, base_payload: bytes) -> None:
         payload = base_payload + bytes.fromhex("a301") + (

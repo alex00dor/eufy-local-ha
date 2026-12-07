@@ -48,7 +48,13 @@ Mostly left here as a fallback if for some reason options 1 and 2 dont work. you
 
 ## Entities
 
-Each light's device reports a **Lights** sensor displaying how many lights the controller detected. 
+Each light's device reports a **Lights** sensor displaying how many lights the controller detected.
+
+Under **Configuration**, each light also exposes:
+- **Segment 1**..**Segment N** switches to enable (`ON`) or disable (`OFF`) individual lights/segments via the controller's hardware blockout mask (keeps chosen segments off across all colors and preset effects).
+- A **Disabled segments** text entity displaying and accepting compact 1-based ranges (for example, `1-4, 9, 20`, or empty to re-enable all segments).
+
+You can also update multiple segments at once in automations using the `eufy_local.set_disabled_segments` action (`mode`: `replace`, `disable`, or `enable`).
 
 ## Options: color tuning
 

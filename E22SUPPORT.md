@@ -13,4 +13,6 @@ Home Assistant shows the light's real power, brightness and running preset, not 
 
 A **Power on/off effect** switch controls the rainbow sweep the controller plays whenever the lights are switched on or off (the same setting the Eufy app has).
 
+Individual segments can be permanently held off across all colours and presets using the **Segment 1**..**Segment N** switches, the **Disabled segments** text entity (e.g. `1-4, 9, 20`), or the `eufy_local.set_disabled_segments` action (backed by the controller's `0x0201` `a6` blockout mask and read back in `0x0A00` `a7`).
+
 To do this the integration keeps its Bluetooth connection open, reconnecting on the next poll if it drops. The light accepts only one Bluetooth connection, so while Home Assistant holds it the Eufy app can only reach the light over Wi-Fi/cloud.

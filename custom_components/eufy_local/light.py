@@ -17,12 +17,21 @@ from homeassistant.components.light import (
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant, callback
-from homeassistant.exceptions import HomeAssistantError
+from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
+from homeassistant.helpers import entity_platform
 from homeassistant.helpers.device_registry import CONNECTION_BLUETOOTH, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 
 from .ble import EufyBLEController, EufyBLEError, EufyFrameTooLarge, EufyState
-from .const import CONF_SERIAL_NUMBER, DEVICE_MANUFACTURER, DOMAIN
+from .const import (
+    BLOCKOUT_MODE_REPLACE,
+    CONF_SERIAL_NUMBER,
+    DEVICE_MANUFACTURER,
+    DOMAIN,
+    SERVICE_SET_DISABLED_SEGMENTS,
+)
+from .segments import parse_segment_spec
+from .services import SET_DISABLED_SEGMENTS_SCHEMA
 
 SCAN_INTERVAL = timedelta(seconds=30)
 _LOGGER = logging.getLogger(__name__)
@@ -78,6 +87,13 @@ async def async_setup_entry(
     async_add_entities: AddEntitiesCallback,
 ) -> None:
     async_add_entities([EufyLocalLight(entry)], update_before_add=True)
+    if not hass.services.has_service(DOMAIN, SERVICE_SET_DISABLED_SEGMENTS):
+        platform = entity_platform.async_get_current_platform()
+        platform.async_register_entity_service(
+            SERVICE_SET_DISABLED_SEGMENTS,
+            SET_DISABLED_SEGMENTS_SCHEMA,
+            "async_set_disabled_segments",
+        )
 
 
 class EufyLocalLight(LightEntity):
@@ -213,3 +229,25 @@ class EufyLocalLight(LightEntity):
 
         self._attr_is_on = False
         self._attr_available = True
+
+    async def async_set_disabled_segments(
+        self,
+        segments: str | list[int | str] | int | None = "",
+        mode: str = BLOCKOUT_MODE_REPLACE,
+    ) -> None:
+        """Disable or enable specific light segments via hardware blockout."""
+        try:
+            parsed = parse_segment_spec(
+                segments, max_segments=self.controller.state.segments
+            )
+            await self.controller.async_update_disabled_segments(
+                parsed, mode=mode
+            )
+        except ValueError as exc:
+            raise ServiceValidationError(
+                f"Invalid segments {segments!r}: {exc}"
+            ) from exc
+        except EufyBLEError as exc:
+            raise HomeAssistantError(
+                f"Failed to set disabled segments: {exc}"
+            ) from exc

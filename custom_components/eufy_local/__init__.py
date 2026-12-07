@@ -5,7 +5,9 @@ import voluptuous as vol
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_ADDRESS
 from homeassistant.core import HomeAssistant, ServiceCall
+from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers.device_registry import DeviceEntry
+from homeassistant.helpers.typing import ConfigType
 
 from .ble import EufyBLEController
 from .const import (
@@ -26,6 +28,9 @@ from .const import (
     PLATFORMS,
     SERVICE_SET_BRIGHTNESS,
 )
+from .services import async_setup_services
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 SERVICE_SCHEMA = vol.Schema(
     {vol.Required("brightness"): vol.All(vol.Coerce(int), vol.Range(min=0, max=100))}
@@ -48,6 +53,12 @@ def _build_controller(hass: HomeAssistant, entry: ConfigEntry) -> EufyBLEControl
             options.get(CONF_WHITE_BALANCE_B, DEFAULT_WHITE_BALANCE_B),
         ),
     )
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Register integration-level services."""
+    async_setup_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:

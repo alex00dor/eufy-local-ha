@@ -11,3 +11,25 @@ set_brightness:
           max: 100
           step: 1
           mode: slider
+
+set_disabled_segments:
+  target:
+    entity:
+      integration: eufy_local
+      domain: light
+  fields:
+    segments:
+      required: false
+      default: ""
+      example: "1-4, 9, 20"
+      selector:
+        text:
+    mode:
+      required: false
+      default: "replace"
+      selector:
+        select:
+          options:
+            - "replace"
+            - "disable"
+            - "enable"

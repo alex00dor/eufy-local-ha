@@ -88,6 +88,30 @@
     "switch": {
       "power_effect": {
         "name": "Power on/off effect"
+      },
+      "segment": {
+        "name": "Segment {segment}"
+      }
+    },
+    "text": {
+      "disabled_segments": {
+        "name": "Disabled segments"
+      }
+    }
+  },
+  "services": {
+    "set_disabled_segments": {
+      "name": "Set disabled segments",
+      "description": "Disable or enable specific light segments using the controller's hardware blockout mask.",
+      "fields": {
+        "segments": {
+          "name": "Segments",
+          "description": "1-based segment numbers or ranges (for example, '1-4, 9, 20'). Leave empty with mode 'replace' to enable all segments."
+        },
+        "mode": {
+          "name": "Mode",
+          "description": "Whether to replace the current disabled list, add to it (disable), or remove from it (enable)."
+        }
       }
     }
   }

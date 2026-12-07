@@ -5,7 +5,7 @@ import re
 import secrets
 
 DOMAIN = "eufy_local"
-PLATFORMS = ["light", "sensor", "switch"]
+PLATFORMS = ["light", "sensor", "switch", "text"]
 
 CONF_SERIAL_NUMBER = "serial_number"
 CONF_USER_ID = "user_id"
@@ -32,6 +32,16 @@ CHAR_NOTIFY = "8c850003-0302-41c5-b46e-cf057c562025"
 LOCAL_NAME_PREFIXES = ("T8L02", "T8L10", "T8L20")
 
 SERVICE_SET_BRIGHTNESS = "set_brightness"
+SERVICE_SET_DISABLED_SEGMENTS = "set_disabled_segments"
+
+BLOCKOUT_MODE_REPLACE = "replace"
+BLOCKOUT_MODE_DISABLE = "disable"
+BLOCKOUT_MODE_ENABLE = "enable"
+BLOCKOUT_MODES = (
+    BLOCKOUT_MODE_REPLACE,
+    BLOCKOUT_MODE_DISABLE,
+    BLOCKOUT_MODE_ENABLE,
+)
 
 _SERIAL_RE = re.compile(rb"(T8L[0-9A-Z]{13})")
 SERIAL_REGEX = _SERIAL_RE
